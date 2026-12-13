@@ -1,12 +1,14 @@
 {
-  "name": "self-hosted-remote-desktop",
+  "name": "remote-desktop-native-helper",
   "version": "1.0.0",
   "private": true,
+  "description": "Local-only input injection helper for the self-hosted remote desktop host.",
+  "main": "index.js",
   "scripts": {
-    "start": "node server/index.js"
+    "start": "node index.js"
   },
   "dependencies": {
-    "express": "^4.19.2",
+    "@nut-tree-fork/nut-js": "^4.2.0",
     "ws": "^8.17.0"
   }
 }

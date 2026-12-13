@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Remote Desktop — Connect</title>
+  <style>
+    body { font-family: sans-serif; background: #111; color: #eee; padding: 2rem; text-align: center; }
+    input { font-size: 1.5rem; letter-spacing: 0.3rem; padding: 0.5rem; width: 8rem; text-align: center; }
+    button { font-size: 1rem; padding: 0.5rem 1.5rem; margin-left: 0.5rem; }
+    #remote { width: 90vw; max-width: 1100px; border: 2px solid #333; margin-top: 1.5rem; cursor: crosshair; }
+    #status { margin-top: 1rem; color: #9cf; }
+    #gate { margin-top: 3rem; }
+  </style>
+</head>
+<body>
+  <div id="gate">
+    <h2>Enter today's code</h2>
+    <input id="codeInput" maxlength="6" placeholder="------" />
+    <button id="connectBtn">Connect</button>
+  </div>
+  <p id="status"></p>
+  <video id="remote" autoplay playsinline></video>
+
+  <script>
+    const statusEl = document.getElementById("status");
+    const video = document.getElementById("remote");
+    let pc = null;
+    let dataChannel = null;
+
+    const ws = new WebSocket(`${location.origin.replace("http", "ws")}`);
+
+    ws.onmessage = async (ev) => {
+      const msg = JSON.parse(ev.data);
+
+      if (msg.type === "auth-ok") {
+        statusEl.textContent = "Authenticated. Waiting for host to start sharing...";
+        setupPeerConnection();
+      }
+
+      if (msg.type === "auth-fail") {
+        statusEl.textContent = msg.reason === "locked-out"
+          ? "Too many wrong attempts. Try again later."
+          : "Wrong code. Ask your friend for today's code.";
+      }
+
+      if (msg.type === "offer") {
+        await pc.setRemoteDescription(msg.sdp);
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        ws.send(JSON.stringify({ type: "answer", sdp: answer }));
+      }
+
+      if (msg.type === "ice-candidate" && msg.candidate) {
+        try { await pc.addIceCandidate(msg.candidate); } catch (e) { console.warn(e); }
+      }
+    };
+
+    function setupPeerConnection() {
+      pc = new RTCPeerConnection({
+        iceServers: [{ urls: "stun:stun.l.google.com:19302" }]
+      });
+
+      pc.ontrack = (e) => {
+        video.srcObject = e.streams[0];
+        statusEl.textContent = "Connected.";
+      };
+
+      pc.onicecandidate = (e) => {
+        if (e.candidate) ws.send(JSON.stringify({ type: "ice-candidate", candidate: e.candidate }));
+      };
+
+      dataChannel = pc.createDataChannel("input");
+
+      video.onmousemove = (e) => sendInput({ type: "move", x: e.offsetX / video.clientWidth, y: e.offsetY / video.clientHeight });
+      video.onmousedown = (e) => sendInput({ type: "mousedown", button: e.button });
+      video.onmouseup = (e) => sendInput({ type: "mouseup", button: e.button });
+      window.onkeydown = (e) => sendInput({ type: "keydown", key: e.key });
+      window.onkeyup = (e) => sendInput({ type: "keyup", key: e.key });
+    }
+
+    function sendInput(obj) {
+      if (dataChannel && dataChannel.readyState === "open") {
+        dataChannel.send(JSON.stringify(obj));
+      }
+    }
+
+    document.getElementById("connectBtn").onclick = () => {
+      const code = document.getElementById("codeInput").value.trim();
+      ws.send(JSON.stringify({ type: "viewer-auth", code }));
+    };
+  </script>
+</body>
+</html>

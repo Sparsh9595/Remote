@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Remote Desktop — Host</title>
+  <style>
+    body { font-family: sans-serif; background: #111; color: #eee; padding: 2rem; }
+    #code { font-size: 2.5rem; letter-spacing: 0.3rem; background: #222; padding: 1rem 2rem;
+             border-radius: 8px; display: inline-block; margin: 1rem 0; }
+    #status { margin-top: 1rem; color: #9cf; }
+    video { display: none; } /* host doesn't need to see its own feed */
+  </style>
+</head>
+<body>
+  <h2>Host — Share this PC</h2>
+  <p>Today's access code (give this to your friend, changes daily):</p>
+  <div id="code">------</div>
+  <p id="status">Not sharing yet.</p>
+  <p style="color:#f90;">Note: full control (not just screen viewing) requires the native helper to be running — see README.</p>
+  <button id="start">Start sharing</button>
+  <video id="preview" autoplay muted></video>
+
+  <script>
+    const statusEl = document.getElementById("status");
+    const codeEl = document.getElementById("code");
+    const startBtn = document.getElementById("start");
+
+    fetch("/api/today-code").then(r => r.json()).then(d => codeEl.textContent = d.code);
+
+    const ws = new WebSocket(`${location.origin.replace("http", "ws")}`);
+    let pc = null;
+    let stream = null;
+
+    ws.onopen = () => {
+      ws.send(JSON.stringify({ type: "register-host" }));
+      statusEl.textContent = "Connected to relay. Waiting for viewer...";
+    };
+
+    ws.onmessage = async (ev) => {
+      const msg = JSON.parse(ev.data);
+
+      if (msg.type === "viewer-connected") {
+        statusEl.textContent = "Friend authenticated. Starting screen share...";
+        await startShare();
+      }
+
+      if (msg.type === "offer") {
+        await pc.setRemoteDescription(msg.sdp);
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        ws.send(JSON.stringify({ type: "answer", sdp: answer }));
+      }
+
+      if (msg.type === "ice-candidate" && msg.candidate) {
+        try { await pc.addIceCandidate(msg.candidate); } catch (e) { console.warn(e); }
+      }
+    };
+
+    async function startShare() {
+      stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+      document.getElementById("preview").srcObject = stream;
+
+      pc = new RTCPeerConnection({
+        iceServers: [{ urls: "stun:stun.l.google.com:19302" }]
+        // Add a TURN server here (e.g. self-hosted coturn) for reliability
+        // behind NAT/firewalls: { urls: "turn:your-turn-server:3478", username, credential }
+      });
+
+      stream.getTracks().forEach((t) => pc.addTrack(t, stream));
+
+      pc.onicecandidate = (e) => {
+        if (e.candidate) ws.send(JSON.stringify({ type: "ice-candidate", candidate: e.candidate }));
+      };
+
+      // Receive input events from viewer over a data channel and apply them.
+      pc.ondatachannel = (e) => {
+        const channel = e.channel;
+        channel.onmessage = (ev) => {
+          const input = JSON.parse(ev.data);
+          applyInput(input);
+        };
+      };
+
+      statusEl.textContent = "Sharing. Waiting for connection to complete...";
+    }
+
+    // Connects to the native helper (native-helper/index.js) running
+    // locally on this same PC, which performs the real mouse/keyboard
+    // injection. Must be started separately — see README.
+    let helperSocket = null;
+    let helperReady = false;
+
+    function connectHelper() {
+      helperSocket = new WebSocket("ws://127.0.0.1:9009");
+      helperSocket.onopen = () => {
+        helperReady = true;
+        statusEl.textContent = "Sharing. Native control helper connected.";
+      };
+      helperSocket.onclose = () => {
+        helperReady = false;
+        statusEl.textContent = "Sharing (viewing only — native helper not running, see README).";
+        setTimeout(connectHelper, 3000); // retry in case it starts later
+      };
+      helperSocket.onerror = () => {};
+    }
+    connectHelper();
+
+    function applyInput(input) {
+      if (helperReady && helperSocket.readyState === WebSocket.OPEN) {
+        helperSocket.send(JSON.stringify(input));
+      } else {
+        console.log("Native helper not connected; input dropped:", input);
+      }
+    }
+
+    startBtn.onclick = () => {
+      if (!stream) startShare();
+    };
+  </script>
+</body>
+</html>
